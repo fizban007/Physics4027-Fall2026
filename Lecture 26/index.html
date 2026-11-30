@@ -1,0 +1,640 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content=
+      "width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Computational Physics Lecture 26</title>
+    <link rel="stylesheet" href="../dist/reset.css">
+    <link rel="stylesheet" href="../dist/reveal.css">
+    <link rel="stylesheet" href="../dist/theme/phys4027.css"
+      id="theme">
+    <link rel="stylesheet" href="../css/style.css">
+    <style>
+      /* Body text at the size the other decks use inline, heading unchanged. */
+      .reveal .slides section.compact { font-size: 0.78em; }
+      .reveal .slides section.compact h2 { font-size: calc(var(--r-heading2-size) / 0.78); }
+    </style>
+    <!-- Theme used for syntax highlighted code -->
+    <link rel="stylesheet" href=
+      "../plugin/highlight/monokai.css" id="highlight-theme">
+  </head>
+  <body>
+    <div class="reveal">
+      <div class="slides">
+
+        <section class="title-slide">
+          <p class="course-code">PHYS 4027 / 5027 &middot; Fall 2026 &middot; Lecture 26</p>
+          <h1>Neural networks and automatic differentiation</h1>
+          <hr class="title-rule">
+          <p class="author">Prof. Alex Chen</p>
+          <p class="affil">Department of Physics</p>
+          <p class="affil">Washington University in St. Louis</p>
+          <aside class="notes">
+            Part I builds a neural network from one unit: a unit is a
+            smooth step, two units make a bump, and a row of bumps
+            follows any curve. It then defines the cost and shows that
+            training needs the derivative of the cost with respect to
+            every parameter. Part II is automatic differentiation: a
+            program as a chain of simple steps, forward mode, reverse
+            mode, and backpropagation as reverse mode applied to a
+            network. The running example is a network that learns
+            which comets are bound to the Sun. The numbers in these
+            notes are printed by make_figures.py.
+          </aside>
+        </section>
+
+        <section>
+          <h2>Last time</h2>
+          <ul style="font-size: 0.8em;">
+            <li>Bayes' theorem gives the probability of the parameters
+              of a model once the data are known.</li>
+            <li class="fragment">The Metropolis rule sampled that
+              probability for models with three parameters. In each
+              case the model was a formula that the physics gave
+              us.</li>
+          </ul>
+          <p class="fragment why">Today the model is not a formula
+            from the physics. It has hundreds of parameters, and we
+            need the derivative of the cost with respect to every one
+            of them.</p>
+        </section>
+
+        <!-- ============ Part I ============ -->
+
+        <section class="divider">
+          <h2>Part I &middot; Neural networks</h2>
+          <p>A model with an adjustable shape</p>
+        </section>
+
+        <section>
+          <h2>Example: comets</h2>
+          <div style="display: flex; align-items: center; gap: 1.2em;">
+            <div style="flex: 1; text-align: left;">
+              <p>A comet is seen at a distance $r$ from the Sun, moving
+                at a speed $v$. Some comets come back and some
+                escape.</p>
+              <ul>
+                <li class="fragment">We have a record of 400 comets and
+                  no formula.</li>
+                <li class="fragment">We want a function $p(r, v)$ that
+                  gives the probability that a comet comes back.</li>
+              </ul>
+            </div>
+            <img src="figures/comet_data.png" style="flex: 1.1; max-width: 50%;" alt="Scatter plot of 400 comets in the plane of distance r and speed v. Comets that come back fill the lower left, comets that escape fill the upper right, and the two groups meet along a curve that falls from the upper left to the lower right">
+          </div>
+          <aside class="notes">
+            In units with $GM = 1$ a comet is bound when its energy
+            $v^2/2 - 1/r$ is negative, so the two groups meet on the
+            curve $v = \sqrt{2/r}$. The 400 labels were made from that
+            rule: 203 comets are bound and 197 are not. The network is
+            given $r$, $v$ and the label, and never the rule. A problem
+            with a known answer is chosen on purpose, so that the
+            result can be checked at the end. Ask the class where they
+            would draw the boundary by eye.
+          </aside>
+        </section>
+
+        <section>
+          <h2>One unit</h2>
+          <img src="figures/unit.png" style="width: 70%; display: block; margin: 0 auto;" alt="Left: a unit drawn as a circle that receives one input x along a line labelled weight w, has an offset b, and sends out one output a. Right: the output of that unit against x for four choices of weight and offset. Each curve is a smooth step between 0 and 1; a larger weight makes the step sharper, the offset moves it, and a negative weight turns it around">
+          $$ a = \sigma(w x + b), \qquad \sigma(z) = \frac{1}{1 + e^{-z}} $$
+          <ul>
+            <li class="fragment">A unit is a smooth step. The weight
+              sets how sharp the step is, and the offset sets where
+              it happens.</li>
+          </ul>
+          <aside class="notes">
+            The unit multiplies its input by the weight, adds the
+            offset, and passes the result through $\sigma$, which
+            rises from $0$ to $1$. The step is at $x = -b/w$ and its
+            width is about $4/|w|$. A negative weight gives a step
+            down. Each curve in the plot is the same unit with a
+            different weight and offset. The name comes from a crude
+            picture of a nerve cell that fires when its input is
+            large enough. Other step functions are in use, such as
+            $\tanh z$ and $\max(0, z)$; the argument of the next
+            slides works for any of them.
+          </aside>
+        </section>
+
+        <section>
+          <h2>Two units make a bump</h2>
+          <img src="figures/bumps.png" style="width: 82%; display: block; margin: 0 auto;" alt="Left: a step up at x = -1, a step down at x = +1, and their sum, which is a bump between -1 and 1. Right: a smooth wavy curve and a staircase made of twelve bumps of different heights that follows it">
+          <ul>
+            <li>A step up and a step down add to a bump.</li>
+            <li class="fragment">A row of bumps of the right heights
+              follows any curve. Narrower bumps follow it more
+              closely.</li>
+          </ul>
+          <aside class="notes">
+            The bump is $\sigma(w(x + 1)) - \sigma(w(x - 1))$ with $w =
+            12$. On the right, each of the twelve bumps has the height
+            of the curve at its centre, so the staircase uses 24 units.
+            This is the idea behind the universal approximation
+            theorem (Cybenko 1989, Hornik 1991): a network with one
+            layer of enough units can match any continuous function on
+            a bounded region as closely as we like. The theorem does
+            not say how many units are needed or how to find the
+            weights.
+          </aside>
+        </section>
+
+        <section>
+          <h2>A unit with two inputs</h2>
+          <div style="display: flex; align-items: center; gap: 1.2em;">
+            <img src="figures/unit_two_inputs.png" style="flex: 1.3; max-width: 58%;" alt="Left: a unit that receives two inputs, r with weight w1 and v with weight w2, has an offset b, and sends out one output a. Right: the output of that unit over the plane of distance and speed, shown as shading from dark where it is 0 to light where it is 1, with the 400 comets on top. The shading changes across a straight line that runs from the upper left to the lower right and separates most of the returning comets from the escaping ones">
+            <div style="flex: 1; min-width: 0; text-align: left;">
+              $$ a = \sigma(w_1 r + w_2 v + b) $$
+              <ul>
+                <li class="fragment">Each input has its own weight,
+                  and the unit steps across a straight line in the
+                  plane.</li>
+                <li class="fragment">One unit can only draw a
+                  straight edge. The edge between the two kinds of
+                  comets is curved.</li>
+              </ul>
+            </div>
+          </div>
+          <aside class="notes">
+            The unit switches where $w_1 r + w_2 v + b = 0$, which is
+            a straight line; the weights set its direction and the
+            sharpness of the step, and the offset moves it sideways.
+            The figure shows the best single unit for the comets. It
+            gets $96\%$ of the 400 right and is wrong along the two
+            ends of the line, where the true edge bends away from
+            it. With more inputs the line becomes a plane.
+          </aside>
+        </section>
+
+        <section>
+          <h2>A network</h2>
+          <div style="display: flex; align-items: center; gap: 1.2em;">
+            <img src="figures/network.png" style="flex: 1; max-width: 46%;" alt="A network drawn as four columns of circles: two inputs r and v, two hidden layers of four units each, and one output p. Every circle is joined by a line to every circle in the next column">
+            <div style="flex: 1; text-align: left;">
+              <ul>
+                <li>Every circle is a unit, and every line carries a
+                  weight.</li>
+                <li class="fragment">The outputs of one layer are the
+                  inputs of the next.</li>
+                <li class="fragment">All the weights and offsets
+                  together are the parameters $\theta$ of the
+                  model.</li>
+              </ul>
+            </div>
+          </div>
+          <p class="fragment">
+          $$ \mathbf{a}^{(l)} = \sigma\!\left(\mathbf{W}^{(l)}\,\mathbf{a}^{(l-1)} + \mathbf{b}^{(l)}\right) $$
+          </p>
+          <aside class="notes">
+            $\mathbf{a}^{(l)}$ is the list of outputs of layer $l$,
+            with $\mathbf{a}^{(0)}$ the inputs. Row $j$ of the matrix
+            $\mathbf{W}^{(l)}$ holds the weights of unit $j$, and
+            $\sigma$ is applied to each entry. The network in the
+            figure has $37$ weights and offsets. A second hidden layer
+            makes bumps out of the bumps of the first, which is how a
+            network draws a curved boundary in the $(r, v)$ plane with
+            few units. The layers between input and output are called
+            hidden because the data say nothing about what their
+            values should be.
+          </aside>
+        </section>
+
+        <section>
+          <h2>More units give more shapes</h2>
+          <img src="figures/capacity.png" style="width: 88%; display: block; margin: 0 auto;" alt="Three panels with the same 40 data points on a wavy curve. A network with one hidden unit gives a single step and misses the data, a network with three hidden units follows the data closely, and a network with ten hidden units follows them as well">
+          <ul>
+            <li>The same 40 points are fitted by networks with one
+              hidden layer.</li>
+            <li class="fragment">With enough units a network can
+              follow any continuous curve.</li>
+          </ul>
+          <aside class="notes">
+            The rms misfit is $0.38$ with one unit, $0.032$ with three
+            and $0.027$ with ten, and the noise in the data is $0.05$.
+            Three units already do better than the staircase of the
+            earlier slide did with 24, because training places and
+            shapes the steps freely instead of lining them up. The
+            fits were found with the method of Part II. Ask what the
+            class expects from a hundred units: the curve would start
+            to pass through the noise of each point.
+          </aside>
+        </section>
+
+        <section>
+          <h2>The cost</h2>
+          <p>Give a comet that came back the label $y = 1$, and a
+            comet that escaped the label $y = 0$. The cost measures how
+            far the network is from the record:</p>
+          $$ C(\theta) = \frac{1}{N} \sum_{i=1}^{N} \big[\,p(r_i, v_i; \theta) - y_i\,\big]^2 . $$
+          <ul>
+            <li class="fragment">Training a network means finding the
+              parameters $\theta$ with the smallest cost.</li>
+            <li class="fragment">The network for the comets has $337$
+              parameters. The networks behind today's language models
+              have billions.</li>
+          </ul>
+          <aside class="notes">
+            The cost is the mean squared misfit, the same quantity a
+            least-squares fit minimizes. The comet network has two
+            inputs, two hidden layers of 16 units and one output, which
+            gives $2 \cdot 16 + 16 + 16 \cdot 16 + 16 + 16 + 1 = 337$
+            parameters. For a probability the cost in common use is
+            the cross-entropy, $-\sum_i [y_i \ln p_i + (1 - y_i) \ln(1
+            - p_i)]$, which is minus the logarithm of the likelihood
+            of the labels; the squared misfit is kept here because it
+            is familiar and works for this problem.
+          </aside>
+        </section>
+
+        <section>
+          <h2>Going downhill</h2>
+          <div style="display: flex; align-items: center; gap: 1.2em;">
+            <img src="figures/landscape.png" style="flex: 1.1; max-width: 50%;" alt="Contour map of the cost of a single unit as a function of its weight w and its offset b. The cost is lowest along a narrow diagonal valley. A path starts at the right edge, drops quickly into the valley and then moves slowly along its floor">
+            <div style="flex: 1; text-align: left;">
+              <p>The cost is a landscape over the parameters. The
+                gradient points uphill, so we step against it:</p>
+              $$ \theta \;\leftarrow\; \theta - \eta\,\frac{\partial C}{\partial \theta} $$
+              <p class="fragment why">Every step needs the derivative
+                of the cost with respect to every parameter.</p>
+            </div>
+          </div>
+          <aside class="notes">
+            The figure is the smallest network there is, one unit with
+            one input, so that the landscape can be drawn: the input
+            is $v^2 r$ and the cost is plotted over the weight $w$ and
+            the offset $b$. The path takes $4000$ steps with $\eta =
+            1$. It falls into the valley within a few steps and then
+            crawls along the floor, and the cost goes from $0.47$ to
+            $0.012$. The unit ends up switching at $v^2 r = 1.99$,
+            against the exact $2$. $\eta$ is called the learning rate.
+            How to choose it and how to move faster along a valley are
+            questions about the stepping rule; this lecture is about
+            where the gradient comes from.
+          </aside>
+        </section>
+
+        <!-- ============ Part II ============ -->
+
+        <section class="divider">
+          <h2>Part II &middot; Automatic differentiation</h2>
+          <p>The derivative of a program</p>
+        </section>
+
+        <section>
+          <h2>Three ways to get a derivative</h2>
+          <ul>
+            <li>We can work it out by hand. That is possible for a
+              formula, and hopeless for a program of a thousand
+              lines.</li>
+            <li class="fragment">We can use a finite difference,
+              $\dfrac{f(x + h) - f(x)}{h}$. This costs one more run of
+              the program for every parameter, and the result depends
+              on $h$.</li>
+            <li class="fragment">We can apply the chain rule to the
+              program itself, one step at a time. This is automatic
+              differentiation.</li>
+          </ul>
+          <aside class="notes">
+            The cost of the comet network is a program: a few hundred
+            multiplications, additions and calls of $\sigma$ for each
+            comet. A finite-difference gradient needs $338$ runs of it
+            for one step downhill. Automatic differentiation is not
+            symbolic algebra either: it never builds a formula for the
+            derivative, it computes the number.
+          </aside>
+        </section>
+
+        <section>
+          <h2>A program is a chain of simple steps</h2>
+          <div style="display: flex; align-items: center; gap: 1.2em;">
+            <div style="flex: 0.8; min-width: 0; text-align: left;">
+              $$ y = x_1 x_2 + \sin x_1 $$
+              <p>The computer does this in three steps:</p>
+              $$ \begin{aligned} v_1 &= x_1 x_2 \\ v_2 &= \sin x_1 \\ y &= v_1 + v_2 \end{aligned} $$
+              <p class="fragment why">The derivative of each single
+                step is known.</p>
+            </div>
+            <img src="figures/graph_forward.png" style="flex: 1.2; max-width: 56%;" alt="The computation drawn as a graph. The input x1 = 2 feeds a sine node and a multiplication node, the input x2 = 3 feeds the multiplication node, the sine node gives v2 = 0.909, the multiplication node gives v1 = 6, and an addition node combines them into y = 6.909">
+          </div>
+          <aside class="notes">
+            The values are for $x_1 = 2$ and $x_2 = 3$: $v_1 = 6$, $v_2
+            = \sin 2 = 0.909$ and $y = 6.909$. Any program, however
+            long, is such a chain of additions, multiplications and
+            elementary functions, and the derivative of each is one
+            line: $(u + v)' = u' + v'$, $(uv)' = u'v + uv'$, $(\sin u)'
+            = \cos u \cdot u'$. A loop or a branch changes which steps
+            are taken, and the chain that was actually run is the one
+            that is differentiated.
+          </aside>
+        </section>
+
+        <section>
+          <h2>Forward mode</h2>
+          <p>Every number carries its derivative with respect to $x_1$
+            along with it.</p>
+          <table style="font-size: 0.82em; margin: 0.4em auto;">
+            <thead><tr><th>step</th><th>value</th><th>derivative with respect to $x_1$</th></tr></thead>
+            <tbody>
+              <tr><td>$x_1$</td><td>$2$</td><td>$1$</td></tr>
+              <tr><td>$x_2$</td><td>$3$</td><td>$0$</td></tr>
+              <tr class="fragment"><td>$v_1 = x_1 x_2$</td><td>$6$</td><td>$1 \cdot 3 + 2 \cdot 0 = 3$</td></tr>
+              <tr class="fragment"><td>$v_2 = \sin x_1$</td><td>$0.909$</td><td>$\cos 2 \cdot 1 = -0.416$</td></tr>
+              <tr class="fragment"><td>$y = v_1 + v_2$</td><td>$6.909$</td><td>$3 - 0.416 = 2.584$</td></tr>
+            </tbody>
+          </table>
+          <p class="fragment why">One run of the program gives the
+            derivative with respect to one input.</p>
+          <aside class="notes">
+            The exact answer is $\partial y/\partial x_1 = x_2 + \cos
+            x_1 = 2.5839$, and the table reproduces it to rounding. To
+            get $\partial y/\partial x_2$ the program runs again with
+            the starting derivatives $0$ and $1$. In code a number and
+            its derivative are stored as a pair, called a dual number,
+            and $+$, $\times$ and $\sin$ are redefined to act on
+            pairs; the program itself is not changed. DERIVATION of the
+            rules: each row applies the chain rule to one step, with
+            the derivatives of its inputs taken from the rows above.
+          </aside>
+        </section>
+
+        <section>
+          <h2>Reverse mode</h2>
+          <div style="display: flex; align-items: center; gap: 1.2em;">
+            <img src="figures/graph_reverse.png" style="flex: 1.2; max-width: 54%;" alt="The same graph with every arrow turned around, so that the arrows run from y back to x1 and x2. Each arrow is labelled with the derivative of its own step: 1 on the two arrows leaving the addition, x2 = 3 and x1 = 2 on the two arrows leaving the multiplication, and cos x1 = -0.416 on the arrow leaving the sine">
+            <div style="flex: 1; min-width: 0; text-align: left;">
+              <ul>
+                <li>Turn every arrow around, and label it with the
+                  derivative of its own step.</li>
+                <li class="fragment">Multiply the labels along a path
+                  from $y$ back to an input. Where there are two
+                  paths, add the two products.</li>
+              </ul>
+            </div>
+          </div>
+          <p class="fragment">
+          $$ \frac{\partial y}{\partial x_1} = 1 \cdot 3 + 1 \cdot (-0.416) = 2.584, \qquad
+             \frac{\partial y}{\partial x_2} = 1 \cdot 2 = 2 $$
+          </p>
+          <aside class="notes">
+            The label on an arrow is how much the value at its tail
+            changes the value at its head in the forward direction:
+            $\partial y/\partial v_1 = \partial y/\partial v_2 = 1$
+            for the addition, $\partial v_1/\partial x_1 = x_2 = 3$ and
+            $\partial v_1/\partial x_2 = x_1 = 2$ for the
+            multiplication, and $\partial v_2/\partial x_1 = \cos x_1
+            = -0.416$ for the sine. DERIVATION: $y$ depends on $x_1$
+            through $v_1$ and through $v_2$, so the chain rule gives
+            $\partial y/\partial x_1 = (\partial y/\partial
+            v_1)(\partial v_1/\partial x_1) + (\partial y/\partial
+            v_2)(\partial v_2/\partial x_1)$, one product for each
+            path. Point at the two paths that end at $x_1$ and the
+            single path that ends at $x_2$. The same labels served
+            both derivatives, and that reuse is what the next slide
+            organizes.
+          </aside>
+        </section>
+
+        <section>
+          <h2>Reverse mode, step by step</h2>
+          <p>The program goes backward once. For every value $v$ it
+            stores the sensitivity $\bar v = \partial y/\partial v$,
+            which says how much the output changes when $v$
+            changes.</p>
+          <table style="font-size: 0.82em; margin: 0.4em auto;">
+            <thead><tr><th>value</th><th>passed back through</th><th>sensitivity</th></tr></thead>
+            <tbody>
+              <tr><td>$y$</td><td>the start</td><td>$\bar y = 1$</td></tr>
+              <tr class="fragment"><td>$v_1$, $v_2$</td><td>$y = v_1 + v_2$</td><td>$\bar v_1 = \bar y \cdot 1 = 1, \quad \bar v_2 = \bar y \cdot 1 = 1$</td></tr>
+              <tr class="fragment"><td>$x_2$</td><td>$v_1 = x_1 x_2$</td><td>$\bar x_2 = \bar v_1 \cdot x_1 = 2$</td></tr>
+              <tr class="fragment"><td>$x_1$</td><td>$v_1 = x_1 x_2$ and $v_2 = \sin x_1$</td><td>$\bar x_1 = \bar v_1 \cdot x_2 + \bar v_2 \cdot \cos x_1 = 2.584$</td></tr>
+            </tbody>
+          </table>
+          <p class="fragment why">One backward run gives the derivative
+            with respect to every input. It uses the values from the
+            forward run, so the forward run has to keep them.</p>
+          <aside class="notes">
+            Each row takes the sensitivity of a step's output, already
+            known from the rows above, and multiplies it by the label
+            of the arrow from the previous slide. The rows are the
+            steps of the program in the opposite order, which is why
+            every sensitivity is ready when it is needed. Compare with
+            the forward-mode table: there each row carried $\partial
+            v/\partial x_1$, the effect of one input on every value,
+            and here each row carries $\partial y/\partial v$, the
+            effect of every value on the one output. The last two rows
+            are $\partial y/\partial x_2 = 2$ and $\partial y/\partial
+            x_1 = 2.584$, both from a single backward run. The price
+            is memory: $x_1$, $x_2$ and in general every intermediate
+            value must be kept until the backward run reaches the
+            step that used it.
+          </aside>
+        </section>
+
+        <section>
+          <h2>Which mode to use</h2>
+          <table style="font-size: 0.86em; margin: 0.4em auto;">
+            <thead><tr><th>mode</th><th>one run gives</th><th>runs needed for all derivatives</th></tr></thead>
+            <tbody>
+              <tr><td>forward</td><td>all outputs, one input</td><td>one for every input</td></tr>
+              <tr><td>reverse</td><td>one output, all inputs</td><td>one for every output</td></tr>
+            </tbody>
+          </table>
+          <ul>
+            <li class="fragment">The cost of a network has one output
+              and as many inputs as the network has parameters, so
+              reverse mode is the one to use.</li>
+            <li class="fragment">Reverse mode applied to a network is
+              called <b>backpropagation</b>.</li>
+          </ul>
+          <aside class="notes">
+            Forward mode is the better choice when there are few
+            inputs and many outputs, for example the derivative of a
+            whole trajectory with respect to one initial condition.
+            Backpropagation was described several times before it
+            became widely known through Rumelhart, Hinton and Williams
+            in 1986; reverse-mode differentiation of general programs
+            goes back to Linnainmaa in 1970.
+          </aside>
+        </section>
+
+        <section>
+          <h2>Backpropagation</h2>
+          <div style="display: flex; align-items: center; gap: 1.2em;">
+            <img src="figures/backprop.png" style="flex: 1.1; max-width: 52%;" alt="The network with a blue arrow above it pointing from the inputs to the output, labelled forward pass, the values, and an orange arrow below it pointing from the output back to the inputs, labelled backward pass, the sensitivities">
+            <div style="flex: 1; text-align: left;">
+              <ul>
+                <li>The forward pass computes the output of every
+                  layer and keeps it.</li>
+                <li class="fragment">The backward pass carries the
+                  sensitivities from the cost back through the layers,
+                  and gives the derivative with respect to every
+                  weight on the way.</li>
+              </ul>
+              <p class="fragment why">The whole gradient costs about
+                three evaluations of the network, whatever the number
+                of weights.</p>
+            </div>
+          </div>
+          <aside class="notes">
+            DERIVATION. Write $\mathbf{z}^{(l)} = \mathbf{W}^{(l)}
+            \mathbf{a}^{(l-1)} + \mathbf{b}^{(l)}$ and
+            $\boldsymbol{\delta}^{(l)} = \partial C/\partial
+            \mathbf{z}^{(l)}$ for the sensitivities of layer $l$. At
+            the output, $\delta = (\partial C/\partial p)\,\sigma'(z)$.
+            Going back one layer, the chain rule through
+            $\mathbf{z}^{(l+1)} = \mathbf{W}^{(l+1)}
+            \sigma(\mathbf{z}^{(l)}) + \mathbf{b}^{(l+1)}$ gives
+            $\boldsymbol{\delta}^{(l)} = \big(\mathbf{W}^{(l+1)\,T}
+            \boldsymbol{\delta}^{(l+1)}\big)\,\sigma'(\mathbf{z}^{(l)})$,
+            entry by entry, with $\sigma' = \sigma(1 - \sigma)$. The
+            derivatives we want are then $\partial C/\partial
+            W^{(l)}_{jk} = \delta^{(l)}_j\,a^{(l-1)}_k$ and $\partial
+            C/\partial b^{(l)}_j = \delta^{(l)}_j$. The backward pass
+            does one matrix multiplication per layer, like the forward
+            pass. Measured on networks from $37$ to $66817$ weights,
+            the gradient costs between two and three evaluations of
+            the cost in every case.
+          </aside>
+        </section>
+
+        <section>
+          <h2>Check</h2>
+          <img src="figures/derivative_check.png" style="width: 77%; display: block; margin: 0 auto;" alt="Left: the error of a finite-difference derivative against the step h on logarithmic axes. It falls as h decreases to about 1e-8, where it is about 1e-8, and rises again for smaller h, while automatic differentiation is a horizontal line at the rounding level, 1e-16. Right: the cost of a full gradient against the number of weights. For finite differences it grows in proportion to the number of weights, and for reverse mode it stays near 3">
+          <ul style="font-size: 0.9em;">
+            <li class="fragment">The error of a finite difference has a minimum. A
+              larger $h$ misses the curvature, and a smaller $h$
+              subtracts two nearly equal numbers.</li>
+            <li class="fragment">Automatic differentiation is exact
+              to rounding, and its cost does not grow with the number
+              of weights.</li>
+          </ul>
+          <aside class="notes">
+            Left: $\partial y/\partial x_1$ of the example at $(2,
+            3)$. The finite difference is best at $h \approx 3 \times
+            10^{-8}$, with an error of $2.6 \times 10^{-8}$, and both
+            forward and reverse mode agree with the exact $2.5839$ to
+            the last digit. DERIVATION of the minimum: the truncation
+            error is about $h\,|f''|/2$ and the rounding error about
+            $\epsilon\,|f|/h$ with $\epsilon = 10^{-16}$, and their sum
+            is smallest near $h = \sqrt{\epsilon}$. Right: a
+            finite-difference gradient needs one run per weight plus
+            one, which is $66818$ runs for the largest network shown,
+            against fewer than three for reverse mode.
+          </aside>
+        </section>
+
+        <section>
+          <h2>In practice</h2>
+          <ul>
+            <li>Libraries do the bookkeeping. PyTorch and JAX are the
+              common ones in Python, and Enzyme does it for C++.</li>
+            <li class="fragment">We write only the forward
+              computation. The library records the steps as they run
+              and plays them backward.</li>
+            <li class="fragment">This is not limited to networks. Any
+              program built from differentiable steps can be
+              differentiated, an ODE solver included.</li>
+          </ul>
+          <aside class="notes">
+            In PyTorch the call is <code>loss.backward()</code>; in
+            JAX, <code>jax.grad(f)</code> returns a new function that
+            computes the gradient of <code>f</code>. Differentiating a
+            simulation with respect to its parameters or its initial
+            conditions is how a model is fitted to data when the model
+            is a simulation; it replaces the finite differences that a
+            shooting method or a least-squares fit would otherwise
+            need. Steps that are not differentiable, such as an
+            integer branch or a random draw, need separate care.
+          </aside>
+        </section>
+
+        <section>
+          <h2>The comet network after training</h2>
+          <div style="display: flex; align-items: center; gap: 1.2em;">
+            <img src="figures/comet_result.png" style="flex: 1; max-width: 44%;" alt="The 400 comets again, with the curve on which the trained network gives probability one half drawn in black and the exact boundary v equal to the square root of 2 over r drawn dashed in green. The two curves lie on top of each other except at the smallest distances">
+            <div style="flex: 1; text-align: left;">
+              <ul>
+                <li>The gradient came from backpropagation.</li>
+                <li class="fragment">The network was never told about
+                  energy. Its boundary $p = 1/2$ follows the curve $v =
+                  \sqrt{2/r}$, on which the energy is zero.</li>
+                <li class="fragment">It also classifies comets that it
+                  has not seen, and it is right for nearly all of
+                  them.</li>
+              </ul>
+            </div>
+          </div>
+          <aside class="notes">
+            The network has two hidden layers of 16 units, and the
+            minimization used the gradient from backpropagation with a
+            standard quasi-Newton routine. On $20000$ new comets drawn
+            the same way it gives the right answer for $99.6\%$. The
+            mistakes lie next to the boundary, and the boundary is
+            least accurate at small $r$, where the record has few
+            comets close to it. The network has found the curve and
+            not the law: it would have nothing to say about a comet at
+            $r = 10$, outside the region covered by the record.
+          </aside>
+        </section>
+
+        <section>
+          <h2>Summary</h2>
+          <ul style="font-size: 0.8em;">
+            <li>A unit is a smooth step, and a network is layers of
+              units. With enough units it can take the shape of any
+              continuous function.</li>
+            <li class="fragment">Training means minimizing a cost over
+              all the weights and offsets, which needs the derivative
+              of the cost with respect to each of them.</li>
+            <li class="fragment">Automatic differentiation applies the
+              chain rule to the steps of a program. Forward mode gives
+              the derivative with respect to one input per run, and
+              reverse mode gives all of them in one backward run.</li>
+            <li class="fragment">Backpropagation is reverse mode
+              applied to a network. It is exact to rounding and costs
+              about three evaluations of the network.</li>
+          </ul>
+        </section>
+
+      </div>
+      <div class="deck-footer">PHYS 4027 &middot; Fall 2026 &middot; Lecture 26</div>
+    </div>
+    <script src="../dist/reveal.js"></script>
+    <script src="../plugin/math/math.js"></script>
+    <script src="../plugin/notes/notes.js"></script>
+    <script src="../plugin/markdown/markdown.js"></script>
+    <script src="../plugin/highlight/highlight.js"></script>
+
+    <script>
+      Reveal.initialize({
+        transition: "fade",
+        slideNumber: true,
+        history: true,
+        center: true,
+        // Fixed logical canvas; reveal scales it to fit any screen or
+        // projector (this is what makes the deck responsive).
+        width: 1280,
+        height: 720,
+        margin: 0.06,
+        hash: true,
+        // Keep every slide laid out (visibility:hidden, not display:none)
+        // so MathJax measures correct widths on first typeset. Without
+        // this, math on slides beyond the default viewDistance of 3
+        // overflows until a refresh on that slide.
+        viewDistance: 999,
+        math: {
+          mathjax: 'https://cdn.jsdelivr.net/gh/mathjax/mathjax@2.7.8/MathJax.js',
+          config: 'TeX-AMS_HTML-full',
+          TeX: { Macros: { RR: "{\\bf R}" } }
+        },
+        plugins: [ RevealMarkdown, RevealHighlight, RevealNotes, RevealMath ]
+      });
+      Reveal.configure({
+        keyboard: {
+          81: null, // Do not respond to Q
+        }
+      });
+    </script>
+  </body>
+</html>

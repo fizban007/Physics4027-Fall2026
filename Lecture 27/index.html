@@ -1,0 +1,716 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content=
+      "width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Computational Physics Lecture 27</title>
+    <link rel="stylesheet" href="../dist/reset.css">
+    <link rel="stylesheet" href="../dist/reveal.css">
+    <link rel="stylesheet" href="../dist/theme/phys4027.css"
+      id="theme">
+    <link rel="stylesheet" href="../css/style.css">
+    <style>
+      /* Body text at the size the other decks use inline, heading unchanged. */
+      .reveal .slides section.compact { font-size: 0.78em; }
+      .reveal .slides section.compact h2 { font-size: calc(var(--r-heading2-size) / 0.78); }
+      .reveal .sample { font-family: var(--r-code-font, monospace); font-size: 0.62em; text-align: left; line-height: 1.35; margin: 0.25em 0; }
+      .reveal .sample b { color: var(--r-muted-color); font-weight: normal; font-family: var(--r-main-font); }
+    </style>
+    <!-- Theme used for syntax highlighted code -->
+    <link rel="stylesheet" href=
+      "../plugin/highlight/monokai.css" id="highlight-theme">
+  </head>
+  <body>
+    <div class="reveal">
+      <div class="slides">
+
+        <section class="title-slide">
+          <p class="course-code">PHYS 4027 / 5027 &middot; Fall 2026 &middot; Lecture 27</p>
+          <h1>Physics-informed networks and transformers</h1>
+          <hr class="title-rule">
+          <p class="author">Prof. Alex Chen</p>
+          <p class="affil">Department of Physics</p>
+          <p class="affil">Washington University in St. Louis</p>
+          <aside class="notes">
+            Two things one can do with a network and its gradient.
+            Part I keeps the network and changes the loss function:
+            the loss measures how badly the network violates a
+            differential equation, first with everything known and
+            then with a few measurements and unknown coefficients.
+            Part II keeps the loss and changes the network: text as a
+            sequence of tokens, attention built up over three slides,
+            and the transformer block. The numbers in these notes
+            are printed by train_pinn.py, gpt2_example.py and
+            make_figures.py.
+          </aside>
+        </section>
+
+        <section>
+          <h2>Last time</h2>
+          <ul style="font-size: 0.8em;">
+            <li>A neural network is made of layers of units. With
+              enough units it can take the shape of any continuous
+              function.</li>
+            <li class="fragment">Training minimizes a cost over all
+              the weights. The usual name for this cost is the
+              <b>loss function</b>.</li>
+            <li class="fragment">Reverse-mode automatic
+              differentiation gives the derivative of the loss with
+              respect to every weight, and of any output with respect
+              to any input.</li>
+          </ul>
+          <p class="fragment why">Today we keep these tools and change
+            two things, first the loss function and then the
+            network.</p>
+        </section>
+
+        <!-- ============ Part I ============ -->
+
+        <section class="divider">
+          <h2>Part I &middot; Physics-informed networks</h2>
+          <p>A differential equation as the loss function</p>
+        </section>
+
+        <section>
+          <h2>A network as a trial solution</h2>
+          <p>A damped oscillator is released from rest:</p>
+          $$ \ddot u + 2\gamma\,\dot u + \omega_0^2\,u = 0, \qquad u(0) = 1, \quad \dot u(0) = 0 . $$
+          <ul>
+            <li class="fragment">Take a network with one input, the
+              time $t$, and one output, $u(t)$.</li>
+            <li class="fragment">There are no data to fit it to. We
+              only know the equation that $u(t)$ has to satisfy.</li>
+          </ul>
+          <aside class="notes">
+            The values used throughout are $\gamma = 0.3$ and
+            $\omega_0 = 3$, and the motion is followed to $t = 6$,
+            which is about three oscillations. The exact solution is
+            $u = e^{-\gamma t}(\cos\omega t + (\gamma/\omega)\sin\omega
+            t)$ with $\omega = \sqrt{\omega_0^2 - \gamma^2}$, so the
+            result can be checked. The network has three hidden
+            layers of 32 units and 2209 weights. Before training its
+            output is some smooth curve that has nothing to do with
+            the oscillator.
+          </aside>
+        </section>
+
+        <section>
+          <h2>The loss function</h2>
+          <img src="figures/pinn_idea.png" style="width: 82%; display: block; margin: 0 auto;" alt="A chain of boxes. The time t goes into the network, which gives u(t). Automatic differentiation gives the first and second time derivatives of u. These are combined into the left-hand side of the oscillator equation, which is zero for a solution">
+          $$ L = \frac{1}{N}\sum_{i=1}^{N}\Big[\ddot u + 2\gamma\,\dot u + \omega_0^2\,u\Big]_{t_i}^2 + \big[u(0) - 1\big]^2 + \big[\dot u(0)\big]^2 $$
+          <ul style="font-size: 0.9em;">
+            <li class="fragment">The first term measures how badly the
+              network violates the equation at $N$ chosen times. The
+              other two are the initial conditions.</li>
+            <li class="fragment">The loss is zero only for the
+              solution.</li>
+          </ul>
+          <aside class="notes">
+            $\dot u$ and $\ddot u$ are derivatives of the network's
+            output with respect to its input, and automatic
+            differentiation gives them exactly, with no grid and no
+            finite differences. Training then needs the derivative of
+            $L$ with respect to the weights, which is a second use of
+            automatic differentiation, applied to a program that
+            already contains the first. The $N = 200$ times are
+            spread evenly over the interval. In the run the first
+            term is divided by $\omega_0^4$ so that the three terms
+            have similar sizes. This kind of network is called a
+            physics-informed neural network, or PINN (Raissi,
+            Perdikaris and Karniadakis, 2019).
+          </aside>
+        </section>
+
+        <section>
+          <h2>Training</h2>
+          <img src="figures/pinn_training.png" style="width: 96%; display: block; margin: 0 auto;" alt="Four panels showing the output of the network against time, with the exact damped oscillation dashed. Before training the network gives a nearly flat line. After 300 steps it follows the first drop. After 3000 steps it follows the first oscillation and is too flat afterwards. After 30000 steps it lies on the exact curve">
+          <ul>
+            <li>Training takes steps downhill in the loss, as for any
+              network.</li>
+            <li class="fragment">There is no time stepping. The whole
+              curve is adjusted at once, and it settles from the
+              start of the motion outward.</li>
+          </ul>
+          <aside class="notes">
+            The largest error against the exact solution is $1.28$
+            before training, $0.66$ after 300 steps, $0.29$ after
+            3000 and $0.040$ after 30000, while the loss falls from
+            $1.7$ to $1.1 \times 10^{-4}$. The steps use the Adam
+            rule with a learning rate of $10^{-3}$. The solution
+            settles outward from $t = 0$ because the initial
+            conditions are imposed there and the equation carries
+            them forward; a region far from $t = 0$ has nothing to
+            anchor it until the earlier part is right.
+          </aside>
+        </section>
+
+        <section>
+          <h2>Measurements and unknown coefficients</h2>
+          <p>Now suppose we have 12 noisy measurements of the start of
+            the motion. We know the form of the equation, and we do
+            not know $\gamma$ and $\omega_0$.</p>
+          $$ L = \underbrace{\frac{1}{M}\sum_{k=1}^{M}\big[u(t_k) - u_k\big]^2}_{\text{misfit to the measurements}}
+               + \underbrace{\frac{1}{N}\sum_{i=1}^{N}\Big[\ddot u + 2\gamma\,\dot u + \omega_0^2\,u\Big]_{t_i}^2}_{\text{violation of the equation}} $$
+          <ul>
+            <li class="fragment">$\gamma$ and $\omega_0$ are adjusted
+              during the training, together with the weights.</li>
+          </ul>
+          <aside class="notes">
+            The measurements are the exact solution at 12 random
+            times in $t \lt 2$, with Gaussian noise of $0.03$ added.
+            The equation is enforced at the same 200 times as before,
+            over the whole interval up to $t = 6$, so the second term
+            reaches far beyond the measurements. No initial
+            conditions are imposed; the measurements take their
+            place. $\gamma$ starts at $0$ and $\omega_0$ at $1$. To
+            the training they are two more numbers whose derivatives
+            come out of the same backward pass.
+          </aside>
+        </section>
+
+        <section>
+          <h2>With and without the equation</h2>
+          <img src="figures/pinn_data.png" style="width: 74%; display: block; margin: 0 auto;" alt="Two panels with the same twelve measurements, which lie in the shaded region t less than 2, and the true motion dashed. Left, with the loss from the measurements only, the network passes through the points and then flattens out, far from the true motion. Right, with the equation in the loss, the network follows the true motion over the whole range up to t = 6">
+          <ul>
+            <li>A plain network passes through the points. Nothing
+              tells it what to do where there are no
+              measurements.</li>
+            <li class="fragment">With the equation in the loss, the
+              same network follows the motion well beyond the last
+              measurement.</li>
+          </ul>
+          <aside class="notes">
+            Both panels use the same network and the same twelve
+            points. The plain network's largest error is $0.27$ even
+            inside the shaded region, between the points, and $0.98$
+            beyond it. With the equation in the loss the largest
+            error is $0.035$ inside and $0.055$ beyond. Ask the class
+            what the plain network could possibly have done better:
+            nothing, since its loss is already nearly zero.
+          </aside>
+        </section>
+
+        <section>
+          <h2>The coefficients it found</h2>
+          <div style="display: flex; align-items: center; gap: 1.2em;">
+            <img src="figures/pinn_coefficients.png" style="flex: 1.1; max-width: 50%;" alt="The two coefficients against the training step. Omega zero starts at 1, rises within about 4000 steps to the true value 3, shown dashed, and stays there. Gamma starts at 0 and settles close to the true value 0.3">
+            <div style="flex: 1; min-width: 0; text-align: left;">
+              <ul>
+                <li>The training finds $\omega_0 = 2.97$ and $\gamma
+                  = 0.28$. The true values are $3$ and $0.3$.</li>
+                <li class="fragment">This is an inverse problem. We
+                  measured the motion and obtained the coefficients
+                  of the equation.</li>
+              </ul>
+            </div>
+          </div>
+          <aside class="notes">
+            The frequency is found first, within a few thousand
+            steps, because twelve points over one oscillation fix the
+            period well. The damping settles later and less
+            precisely, since the measurements cover only the first
+            third of the decay. The result is one number for each
+            coefficient with no error bar; a posterior for $\gamma$
+            and $\omega_0$ would need a sampling method on top of
+            this.
+          </aside>
+        </section>
+
+        <section>
+          <h2>What it is good for</h2>
+          <ul>
+            <li>When the equation and its conditions are all known, a
+              time-stepping method is far faster and far more
+              accurate.</li>
+            <li class="fragment">A physics-informed network is useful
+              when measurements and an equation have to be combined,
+              or when part of the equation is unknown.</li>
+            <li class="fragment">It has trouble with sharp features
+              such as shocks, and with rapid oscillations.</li>
+          </ul>
+          <aside class="notes">
+            The numbers for the first bullet: the network reached an
+            error of $0.04$ after 30000 steps, about a minute on a
+            workstation. A fourth-order Runge-Kutta method with 600
+            steps has an error of $2.5 \times 10^{-8}$ on the same
+            problem and takes ten milliseconds. The network also
+            gives no estimate of its own error. The difficulty with
+            sharp features and fast oscillations has a name, spectral
+            bias: gradient training fits the smooth, slowly varying
+            part of a function first and the fine detail last or
+            never.
+          </aside>
+        </section>
+
+        <!-- ============ Part II ============ -->
+
+        <section class="divider">
+          <h2>Part II &middot; Transformers</h2>
+          <p>A network for sequences</p>
+        </section>
+
+        <section>
+          <h2>Tokens</h2>
+          <img src="figures/tf_tokens.png" style="width: 84%; display: block; margin: 0 auto;" alt="A sentence cut into boxes, one per token: The, comet, that, the, astronomers, had, lost, for, a, year, was, found, again, exactly, where, Ga, uss, said. The name Gauss takes two boxes. Below, the word trapezoidal is cut into tra, pez, oidal, and the word eigenvalue into e, igen, value">
+          <ul>
+            <li>A language model reads text as a sequence of
+              <b>tokens</b>. A common word is one token, and a rarer
+              word is cut into several.</li>
+            <li class="fragment">The list of tokens is fixed before
+              training. A model typically knows about fifty thousand
+              of them.</li>
+          </ul>
+          <aside class="notes">
+            The boxes show how GPT-2, a small language model from
+            2019, cuts this sentence: 18 tokens, with "Gauss" as
+            " Ga" and "uss". It knows 50,257 tokens. A token usually
+            includes the space before the word. The list of tokens is
+            fixed before training, by repeatedly merging the pairs of
+            characters that occur together most often in a large
+            text, so frequent words end up whole and rare ones in
+            pieces. Every number and picture about GPT-2 in this
+            part is computed with its smallest version, which has
+            124 million weights and dates from 2019.
+          </aside>
+        </section>
+
+        <section>
+          <h2>Predicting the next token</h2>
+          <p class="sample" style="font-size: 0.74em;">The comet that the astronomers had lost for a year was found again exactly where Gauss said ___</p>
+          <div style="display: flex; align-items: center; gap: 1.2em;">
+            <div style="flex: 1.1; min-width: 0; text-align: left;">
+              <ul>
+                <li class="fragment">The model reads the tokens so far
+                  and gives a probability to every token it
+                  knows.</li>
+                <li class="fragment">To write, it draws one token from
+                  these probabilities, appends it, and repeats.</li>
+              </ul>
+            </div>
+            <img class="fragment" src="figures/tf_next.png" style="flex: 0.9; max-width: 40%;" alt="Bar chart of the probabilities GPT-2 gives to the next token after the sentence. The token it has probability 0.65, he has 0.10, they 0.06, the 0.06, and a full stop 0.02">
+          </div>
+          <aside class="notes">
+            Ask the class for the next word before showing the
+            bullets. GPT-2 gives " it" a probability of $0.65$, then
+            " he" $0.10$, which would be Gauss, " they" $0.06$ and
+            " the" $0.06$. A good answer is a spread of
+            probabilities and not one token. Everything else in this
+            part is about how these probabilities are computed.
+          </aside>
+        </section>
+
+        <section>
+          <h2>The token that matters can be far back</h2>
+          <table style="font-size: 0.86em; margin: 0.4em auto;">
+            <thead><tr><th>the sentence starts with</th><th>most probable next token</th><th>probability</th></tr></thead>
+            <tbody>
+              <tr><td>The <b>comet</b> that the astronomers &hellip;</td><td>it</td><td>0.65</td></tr>
+              <tr class="fragment"><td>The <b>comets</b> that the astronomers &hellip;</td><td>they</td><td>0.54</td></tr>
+              <tr class="fragment"><td>The <b>woman</b> that the astronomers &hellip;</td><td>she</td><td>0.52</td></tr>
+            </tbody>
+          </table>
+          <ul>
+            <li class="fragment">The word that decides stands sixteen
+              tokens before the end. In another sentence it stands
+              somewhere else.</li>
+            <li class="fragment">A network with one fixed weight for
+              every position cannot follow it.</li>
+          </ul>
+          <p class="fragment why">Each token needs a way to look at the
+            other tokens and decide which of them matter.</p>
+          <aside class="notes">
+            The rest of the sentence is unchanged in all three rows,
+            and these are GPT-2's actual predictions. With "comets"
+            the runner-up is " it" at $0.17$, and with "woman" it is
+            " he" at $0.12$. A plain network could take the last
+            hundred tokens as a hundred inputs, but its weights would
+            be tied to positions: what it learned about a subject
+            three places back would not help with a subject sixteen
+            places back. Earlier designs passed a summary from token
+            to token along the sentence (recurrent networks), and the
+            summary faded with distance.
+          </aside>
+        </section>
+
+        <section>
+          <h2>Tokens as vectors</h2>
+          <div style="display: flex; align-items: center; gap: 1.2em;">
+            <img src="figures/tf_vectors.png" style="flex: 1.1; max-width: 50%;" alt="Four token boxes, The, comet, that, and said, each with an arrow down to a column of shaded cells labelled x1, x2, x3 and xn. A vertical arrow beside the first column is labelled the d numbers of one vector. A horizontal arrow under the columns is labelled position in the text, i = 1 to n">
+            <div style="flex: 1; min-width: 0; text-align: left;">
+              <ul>
+                <li>The model keeps one vector for every token. The
+                  vector of token $i$ is $\mathbf{x}_i$, a list of $d$
+                  numbers.</li>
+                <li class="fragment">At the start, $\mathbf{x}_i$ says
+                  only which token it is.</li>
+                <li class="fragment">Each layer replaces the vector of
+                  every token by a better one, which also knows about
+                  the tokens before it.</li>
+              </ul>
+            </div>
+          </div>
+          <p class="fragment why">At the end, the vector of the last
+            token is turned into the probabilities of the next
+            token.</p>
+          <aside class="notes">
+            There are two directions, and it pays to keep them apart
+            for the rest of the lecture. Along the text there are $n$
+            tokens, numbered by $i$. Inside one token there are $d$
+            numbers, and only this list is called a vector here; $d$
+            is 768 in GPT-2. Together they form a table of $n \times
+            d$ numbers. The strips in the figure are only a drawing.
+            The starting vectors are looked up in a table with one
+            entry per token of the vocabulary, called the embedding,
+            and those entries are weights that training adjusts.
+            "Better" has a concrete meaning: the vector of "said",
+            which starts out knowing only that it is the word "said",
+            must in the end know that a singular thing was lost and
+            found, since the prediction of "it" is read off that one
+            vector.
+          </aside>
+        </section>
+
+        <section>
+          <h2>Attention: a weighted average</h2>
+          <img src="figures/tf_attention_idea.png" style="width: 72%; display: block; margin: 0 auto;" alt="The sentence with the token it added at the end, drawn as a row of boxes. Arrows run from earlier tokens to it, with thickness showing the weight, and the weights are written under the tokens: 0.40 under comet, 0.18 under found, 0.15 under The, 0.10 under lost, and 0.03 or less under the rest">
+          $$ \mathbf{z}_i = \sum_{j \le i} a_{ij}\,\mathbf{x}_j $$
+          <ul style="font-size: 0.92em;">
+            <li>Attention gives token $i$ a new vector
+              $\mathbf{z}_i$. The sum runs along the text, over the
+              tokens $j$ up to $i$, and every term is a whole
+              vector.</li>
+            <li class="fragment">Here the new vector of "it" is
+              40% the vector of "comet".</li>
+          </ul>
+          <aside class="notes">
+            The weights $a_{ij}$ are plain numbers, one for every
+            pair of tokens; they are positive and add up to one over
+            $j$. Each $\mathbf{x}_j$ is a list of $d$ numbers, so the
+            average $\mathbf{z}_i$ is a list of $d$ numbers too.
+            This is the one step in which information moves from one
+            token to another. The weights in the figure are real:
+            they come from one attention of GPT-2 when the sentence
+            has been continued with " it". With them, the new vector at the position of
+            "it" carries a large share of what the model knows about
+            the comet, so later layers can treat this "it" as a
+            comet. The formula leaves out one matrix, which comes
+            two slides further on. The open question on this slide
+            is where the weights come from.
+          </aside>
+        </section>
+
+        <section>
+          <h2>Where the weights come from</h2>
+          <div style="display: flex; align-items: center; gap: 1.2em;">
+            <div style="flex: 1.15; min-width: 0; text-align: left;">
+              <p>From the vector of each token, the model makes two
+                more vectors, and compares them between tokens:</p>
+              <table style="font-size: 0.88em; margin: 0.3em 0;">
+                <tbody>
+                  <tr><td>$\mathbf{q}_i = \mathbf{W}_Q\,\mathbf{x}_i$</td><td>what token $i$ is looking for</td></tr>
+                  <tr class="fragment"><td>$\mathbf{k}_j = \mathbf{W}_K\,\mathbf{x}_j$</td><td>what token $j$ has to offer</td></tr>
+                  <tr class="fragment"><td>$s_{ij} = \mathbf{q}_i \cdot \mathbf{k}_j$</td><td>the <b>score</b> of token $j$ for token $i$</td></tr>
+                </tbody>
+              </table>
+              <p class="fragment why">The score is one number for
+                each pair of tokens. It is large when the two vectors
+                point the same way.</p>
+            </div>
+            <img src="figures/tf_query_key.png" style="flex: 0.95; max-width: 41%;" alt="A sketch in two dimensions with four arrows from one point. The arrow q of it points up and to the right. The arrow k of comet points in nearly the same direction and is marked large score. The arrow k of astronomers points up and to the left and is marked small score. The arrow k of lost points down and to the left and is marked negative score">
+          </div>
+          <aside class="notes">
+            $\mathbf{q}_i$ is called the query and $\mathbf{k}_j$
+            the key. $\mathbf{W}_Q$ and $\mathbf{W}_K$ are matrices
+            of weights. Each acts on the $d$ numbers of one token and
+            never mixes different tokens; the same two matrices are
+            used at every position, and training finds them. The dot
+            product adds up over the components of the two vectors
+            and leaves one number for the pair $(i, j)$. One way to picture the example: the query of "it"
+            says "I need a singular thing that was mentioned
+            earlier", and the key of "comet" says "I am a singular
+            thing". Nobody writes these meanings down. Training
+            adjusts the two matrices until the scores are useful
+            for predicting the next token, and what a query is
+            looking for is whatever came out of that. The figure is
+            a sketch in two dimensions; the real vectors have 64
+            numbers each in GPT-2.
+          </aside>
+        </section>
+
+        <section>
+          <h2>From scores to weights</h2>
+          <p>The scores of all the tokens up to $i$ are turned into
+            weights that are positive and add up to one:</p>
+          $$ a_{ij} = \frac{e^{s_{ij}}}{\sum_{j' \le i} e^{s_{ij'}}} . $$
+          <ul>
+            <li class="fragment">The token with the largest score gets
+              most of the weight, and the others share the rest.</li>
+          </ul>
+          <p class="fragment why">This is the Boltzmann distribution,
+            with the score in place of $-E/k_BT$.</p>
+          <aside class="notes">
+            The formula is called the softmax. A high score plays
+            the role of a low energy. A token looks only at itself
+            and the tokens before it, never at those after it,
+            because those are what the model has to predict. In
+            practice the scores are divided by the square root of
+            the length of the query before the exponential, which
+            keeps them of order one and acts as a fixed
+            temperature.
+          </aside>
+        </section>
+
+        <section>
+          <h2>Attention, step by step</h2>
+          <ol>
+            <li>From the vector of every token, make a query
+              $\mathbf{q}_i = \mathbf{W}_Q\,\mathbf{x}_i$ and a key
+              $\mathbf{k}_j = \mathbf{W}_K\,\mathbf{x}_j$.</li>
+            <li class="fragment">For token $i$, score every token $j$
+              up to it with $s_{ij} = \mathbf{q}_i \cdot
+              \mathbf{k}_j$, and turn the scores into weights
+              $a_{ij}$.</li>
+            <li class="fragment">Take the weighted average along the
+              text, $\mathbf{z}_i = \sum_{j \le i}
+              a_{ij}\,\mathbf{W}_V\,\mathbf{x}_j$.</li>
+            <li class="fragment">Add it to the vector of token $i$,
+              $\mathbf{x}_i \leftarrow \mathbf{x}_i +
+              \mathbf{z}_i$.</li>
+          </ol>
+          <p class="fragment why">The three matrices work inside the
+            vector of one token and are the same at every position.
+            Only the average moves information between tokens.</p>
+          <aside class="notes">
+            Step 3 is the average of two slides ago with one matrix
+            added: $\mathbf{W}_V\,\mathbf{x}_j$ is what token $j$
+            hands over when it is looked at, which need not be the
+            same as what it advertises through its key. It is called
+            the value. Step 4 answers what happens to
+            $\mathbf{z}_i$: it does not replace the vector of the
+            token, it is added to it, so the token keeps what it
+            knew and gains what it gathered. The three matrices are
+            the only weights of an attention. Nothing in the four
+            steps refers to where a token stands, and that is what
+            frees the model from fixed positions.
+          </aside>
+        </section>
+
+        <!-- held for Lecture 28
+        <section>
+          <h2>Attention in GPT-2</h2>
+          <div style="display: flex; align-items: center; gap: 1.2em;">
+            <img src="figures/tf_attention_map.png" style="flex: 0.9; max-width: 42%;" alt="A square map with the tokens of the sentence along both axes. Each row shows the weights one token puts on the tokens before it. The first column, the token The, is dark in most rows. The last row, the token it, is outlined, and its darkest cell is in the column of comet">
+            <div style="flex: 1; min-width: 0; text-align: left;">
+              <ul>
+                <li>Each row is one token and shows where it
+                  looks.</li>
+                <li class="fragment">In the marked row, "it" puts its
+                  largest weight on "comet".</li>
+                <li class="fragment">When a token has nothing to look
+                  for, this attention puts its weight on the first
+                  token.</li>
+              </ul>
+            </div>
+          </div>
+          <aside class="notes">
+            This is one of the 144 attentions of GPT-2, the first of
+            twelve in the tenth of its twelve blocks. It was chosen
+            as the one in which "it" puts the most weight on
+            "comet": $0.40$, followed by "found" $0.18$, "The"
+            $0.15$ and "lost" $0.10$. Nine of the 144 put more than
+            a tenth of the weight of "it" on "comet", and the others
+            do other jobs. Averaged over the other tokens, this one
+            puts half of its weight on the first token, which seems
+            to serve as a place to rest. A picture like this shows
+            where an attention looks and not what the model does
+            with it. The evidence that GPT-2 really uses "comet" is
+            the earlier table, where changing that one word changed
+            the prediction.
+          </aside>
+        </section>
+        -->
+
+        <section>
+          <h2>The transformer</h2>
+          <div style="display: flex; align-items: center; gap: 1.2em;">
+            <img src="figures/tf_block.png" style="flex: 0.8; max-width: 34%;" alt="A column of boxes read from the bottom up. Tokens become vectors, to which the position is added. A large box labelled one block, repeated, contains attention followed by a plain network. At the top, the vector of the last token is turned into the probabilities of the next token">
+            <div style="flex: 1.2; min-width: 0; text-align: left;">
+              <ul>
+                <li>Attention moves information between tokens. A
+                  plain network, the same for every token, then works
+                  on the vector of each token separately.</li>
+                <li class="fragment">These two steps form a block, and
+                  the blocks are stacked.</li>
+                <li class="fragment">An average does not know the
+                  order of its terms, so the position of each token is
+                  added to its vector at the start.</li>
+              </ul>
+            </div>
+          </div>
+          <aside class="notes">
+            The design is from Vaswani and co-authors, 2017. A block
+            runs several attentions side by side, called heads, each
+            with its own three matrices, so that a token can look
+            for several things at once; GPT-2 has twelve per block.
+            The plain network adds its result to the vector in the
+            same way as attention does, which keeps the gradient
+            usable through many blocks, and it holds about two
+            thirds of the weights. At the top, the vector of the
+            last token is multiplied by one more matrix to give a
+            score for each of the 50,257 tokens, and the same
+            exponential formula turns the scores into
+            probabilities. Everything is differentiable, so the
+            whole stack is trained by backpropagation.
+          </aside>
+        </section>
+
+        <!-- held for Lecture 28
+        <section>
+          <h2>Training a transformer</h2>
+          <p>The loss is small when the model gave a high probability
+            to the token that actually came next:</p>
+          $$ L = -\frac{1}{N}\sum_{i=1}^{N} \ln p\big(\text{token}_{i+1} \mid \text{token}_1, \dots, \text{token}_i\big) . $$
+          <ul>
+            <li class="fragment">Every position in a text is a
+              training example, and the text itself is the answer
+              key. Nobody has to label anything.</li>
+            <li class="fragment">The gradient with respect to every
+              weight comes from one backward pass.</li>
+          </ul>
+          <aside class="notes">
+            This loss is called the cross-entropy. It is minus the
+            logarithm of the likelihood of the text under the model,
+            divided by the number of tokens, so training is a maximum
+            likelihood fit. A model that knew nothing and gave every
+            one of GPT-2's 50,257 tokens the same probability would
+            have $L = \ln 50257 = 10.8$. Because a token only looks
+            backward, one pass over a passage of a thousand tokens
+            yields a thousand predictions and a thousand terms of the
+            loss at once.
+          </aside>
+        </section>
+        -->
+
+        <!-- held for Lecture 28
+        <section>
+          <h2>A small transformer</h2>
+          <p style="font-size: 0.85em;">This model is small enough to train in six minutes. Its
+            tokens are single characters, and its text is the slides
+            and notes of this course. It writes on from "The".</p>
+          <p class="sample"><b>before training</b><br>The vqBv4:yAr1;2hLuKCpw?,Blq 0AG&#x27;HJ1GF)fs!d-7S0gSUc2YhLB,7fw:AsoPi!k!s6;EPlT8tsMJf!)</p>
+          <p class="sample fragment"><b>after 100 steps</b><br>The whrt sy r aleromat in l atith ow Fhes d wite icesheromanensofitens lecl mas me t</p>
+          <p class="sample fragment"><b>after 500 steps</b><br>The whre symetate and wing is it in and sample gides hain for solves shows ruts man </p>
+          <p class="sample fragment"><b>after 1500 steps</b><br>The linear problems. Two leaves the SVD same at a converge wavelents shows rule in the prices of the same whout deciagonal between predect brack they why thre system th</p>
+          <aside class="notes">
+            The model has four blocks with four heads each, vectors
+            of length 128, and about 826 thousand weights. The text
+            is 48 thousand words, 262 thousand characters, from
+            the 26 earlier decks of this course, with the formulas
+            removed. Training took six minutes on a workstation
+            without a graphics card. The loss on text held back from
+            the training falls from $4.52$ to $1.87$ after 500
+            steps and $1.61$ after 1500; equal probabilities for
+            all characters would give $4.29$. The model has learned
+            letters, then word shapes, then the vocabulary of the
+            course, and no meaning. Training longer does not help
+            with a text this small: in a run of 3000 steps the loss
+            on the held-back text rose again to $1.71$, because the
+            model started to memorize the training text. Read the
+            last sample aloud.
+          </aside>
+        </section>
+        -->
+
+        <!-- held for Lecture 28
+        <section>
+          <h2>Scale</h2>
+          <table style="font-size: 0.82em; margin: 0.4em auto;">
+            <thead><tr><th></th><th>weights</th><th>tokens it can look back over</th><th>training text</th></tr></thead>
+            <tbody>
+              <tr><td>the small model</td><td>0.8 million</td><td>128 characters</td><td>262 thousand characters</td></tr>
+              <tr class="fragment"><td>GPT-2, smallest version (2019)</td><td>124 million</td><td>1024</td><td>40 GB of web pages</td></tr>
+              <tr class="fragment"><td>GPT-3 (2020)</td><td>175 billion</td><td>2048</td><td>about 300 billion tokens</td></tr>
+            </tbody>
+          </table>
+          <ul>
+            <li class="fragment">The design is the same in all three
+              rows. Only the numbers change.</li>
+            <li class="fragment">The models in use today are larger
+              again.</li>
+          </ul>
+          <aside class="notes">
+            The GPT-2 row is the model used for the examples of this
+            lecture; its largest version had 1.5 billion weights. The sizes of current models are
+            mostly not published, and they can look back over
+            hundreds of thousands of tokens. The same architecture is
+            used well beyond text: for sequences of amino acids in
+            protein structure prediction, for patches of an image,
+            and for the state of the atmosphere in weather
+            forecasting.
+          </aside>
+        </section>
+        -->
+
+        <section>
+          <h2>Summary</h2>
+          <ul style="font-size: 0.8em;">
+            <li>A physics-informed network uses a differential
+              equation as its loss function. It is slow as a solver,
+              and useful when measurements have to be combined with an
+              equation whose coefficients are not all known.</li>
+            <li class="fragment">A transformer predicts the next token
+              of a text. It keeps one vector for every token, and
+              attention adds to each vector a weighted average of the
+              earlier ones.</li>
+            <li class="fragment">The weights of the average come from
+              scores, which are dot products of a query and a key
+              made from the token vectors.</li>
+            <li class="fragment">A block is attention followed by a
+              plain network, and the blocks are stacked. The final
+              vector of the last token gives the probabilities of the
+              next token.</li>
+          </ul>
+        </section>
+
+      </div>
+      <div class="deck-footer">PHYS 4027 &middot; Fall 2026 &middot; Lecture 27</div>
+    </div>
+    <script src="../dist/reveal.js"></script>
+    <script src="../plugin/math/math.js"></script>
+    <script src="../plugin/notes/notes.js"></script>
+    <script src="../plugin/markdown/markdown.js"></script>
+    <script src="../plugin/highlight/highlight.js"></script>
+
+    <script>
+      Reveal.initialize({
+        transition: "fade",
+        slideNumber: true,
+        history: true,
+        center: true,
+        // Fixed logical canvas; reveal scales it to fit any screen or
+        // projector (this is what makes the deck responsive).
+        width: 1280,
+        height: 720,
+        margin: 0.06,
+        hash: true,
+        // Keep every slide laid out (visibility:hidden, not display:none)
+        // so MathJax measures correct widths on first typeset. Without
+        // this, math on slides beyond the default viewDistance of 3
+        // overflows until a refresh on that slide.
+        viewDistance: 999,
+        math: {
+          mathjax: 'https://cdn.jsdelivr.net/gh/mathjax/mathjax@2.7.8/MathJax.js',
+          config: 'TeX-AMS_HTML-full',
+          TeX: { Macros: { RR: "{\\bf R}" } }
+        },
+        plugins: [ RevealMarkdown, RevealHighlight, RevealNotes, RevealMath ]
+      });
+      Reveal.configure({
+        keyboard: {
+          81: null, // Do not respond to Q
+        }
+      });
+    </script>
+  </body>
+</html>
